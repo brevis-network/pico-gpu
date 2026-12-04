@@ -2154,10 +2154,7 @@ namespace pico_gpu {
     FpAddrAddGadget<T> y_addrs[NumCurveDwords];
     MemoryWriteColsU8<T> x_access[NumCurveDwords];
     MemoryReadColsU8<T> y_access[NumCurveDwords];
-    FieldOpCols<T, NumLimbs, NumWitnesses> a0_mul_b0;
-    FieldOpCols<T, NumLimbs, NumWitnesses> a1_mul_b1;
-    FieldOpCols<T, NumLimbs, NumWitnesses> a0_mul_b1;
-    FieldOpCols<T, NumLimbs, NumWitnesses> a1_mul_b0;
+    // One field equation each (field_equation.cuh), as fp2_op::populate_fp2_mul_field_ops gives them.
     FieldOpCols<T, NumLimbs, NumWitnesses> c0;
     FieldOpCols<T, NumLimbs, NumWitnesses> c1;
     FieldLtCols<T, NumLimbs, 0> c0_range;
@@ -2268,16 +2265,11 @@ namespace pico_gpu {
     AddrAddGadget<T> q_addrs[NumWordsDword];
     MemoryWriteColsU8<T> p_access[NumWordsDword];
     MemoryReadColsU8<T> q_access[NumWordsDword];
-    FieldOpCols<T, NumLimbs, NumWitnesses> slope_denominator;
+    // One field equation each (field_equation.cuh), as curve_op::populate_field_ops lists them.
     FieldOpCols<T, NumLimbs, NumWitnesses> inverse_check;
-    FieldOpCols<T, NumLimbs, NumWitnesses> slope_numerator;
     FieldOpCols<T, NumLimbs, NumWitnesses> slope;
-    FieldOpCols<T, NumLimbs, NumWitnesses> slope_squared;
-    FieldOpCols<T, NumLimbs, NumWitnesses> p_x_plus_q_x;
     FieldOpCols<T, NumLimbs, NumWitnesses> x3_ins;
-    FieldOpCols<T, NumLimbs, NumWitnesses> p_x_minus_x;
     FieldOpCols<T, NumLimbs, NumWitnesses> y3_ins;
-    FieldOpCols<T, NumLimbs, NumWitnesses> slope_times_p_x_minus_x;
     FieldLtCols<T, NumLimbs, NumWitnesses> x3_range;
     FieldLtCols<T, NumLimbs, NumWitnesses> y3_range;
   };
@@ -2319,18 +2311,13 @@ namespace pico_gpu {
     SyscallAddrGadget<T> p_ptr;
     AddrAddGadget<T> p_addrs[NumWordsDword];
     MemoryWriteColsU8<T> p_access[NumWordsDword];
-    FieldOpCols<T, NumLimbs, NumWitnesses> slope_denominator;
-    FieldOpCols<T, NumLimbs, NumWitnesses> inverse_check;
-    FieldOpCols<T, NumLimbs, NumWitnesses> slope_numerator;
-    FieldOpCols<T, NumLimbs, NumWitnesses> slope;
+    // `p.x^2` a field operation, then one field equation each (field_equation.cuh), as
+    // curve_op::populate_double_field_ops lists them.
     FieldOpCols<T, NumLimbs, NumWitnesses> p_x_squared;
-    FieldOpCols<T, NumLimbs, NumWitnesses> p_x_squared_times_3;
-    FieldOpCols<T, NumLimbs, NumWitnesses> slope_squared;
-    FieldOpCols<T, NumLimbs, NumWitnesses> p_x_plus_p_x;
+    FieldOpCols<T, NumLimbs, NumWitnesses> inverse_check;
+    FieldOpCols<T, NumLimbs, NumWitnesses> slope;
     FieldOpCols<T, NumLimbs, NumWitnesses> x3_ins;
-    FieldOpCols<T, NumLimbs, NumWitnesses> p_x_minus_x;
     FieldOpCols<T, NumLimbs, NumWitnesses> y3_ins;
-    FieldOpCols<T, NumLimbs, NumWitnesses> slope_times_p_x_minus_x;
     FieldLtCols<T, NumLimbs, NumWitnesses> x3_range;
     FieldLtCols<T, NumLimbs, NumWitnesses> y3_range;
   };
