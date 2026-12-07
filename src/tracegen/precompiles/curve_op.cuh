@@ -299,7 +299,9 @@ namespace pico_gpu::curve_op {
     const int NumBitsPerLimb,
     const int WitnessOffset,
     bool UseScratch = false>
-  __PICO_HOSTDEV__ void populate_double_field_ops(
+  // Forced inline: when two kernels share this instantiation, nvcc 12.8 emits it as one
+  // function and overlaps the `inverse` and `slope` stack arrays, so the slope comes out wrong.
+  __PICO_HOSTDEV__ __PICO_FORCEINLINE__ void populate_double_field_ops(
     WeierstrassDoubleAssignCols<F, NumWords, NumLimbs, NumWitnesses>& col,
     const AffinePoint<NumWords>& p,
     const uint32_t a[NumWords],

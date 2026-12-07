@@ -11,6 +11,7 @@
 #ifndef __CUDACC__
   #define __PICO_HOSTDEV__
   #define __PICO_NOINLINE__
+  #define __PICO_FORCEINLINE__ inline
   #include <array>
   #include <tuple>
   #include <utility>
@@ -28,6 +29,7 @@ namespace pico_gpu {
 #else
   #define __PICO_HOSTDEV__ __host__ __device__
   #define __PICO_NOINLINE__ __noinline__
+  #define __PICO_FORCEINLINE__ __forceinline__
   #include <cuda/std/array>
   #include <cuda/std/tuple>
   #include <cuda/std/utility>
