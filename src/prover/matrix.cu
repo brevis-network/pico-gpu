@@ -53,9 +53,7 @@ __global__ void __launch_bounds__(
     }
 }
 
-// Instantiate for the two element types the launchers need.
 template __global__ void matrix_transpose_kernel<Fp>(Fp *, const Fp *, size_t, size_t);
-template __global__ void matrix_transpose_kernel<FpExt>(FpExt *, const FpExt *, size_t, size_t);
 
 __global__ void matrix_get_rows_fp_kernel(
     Fp *__restrict__ dst,
@@ -98,60 +96,7 @@ __global__ void split_ext_to_base_col_major_matrix_kernel(
     }
 }
 
-// Each of the n_cols columns of `src` has seg_len * segments rows; each segment of seg_len rows is
-// written to `dst` as padded_len rows. The values are shifted up by one row, with wrap-around
-// over the whole column (seg_len * segments rows), while zero padding is applied per segment.
-__global__ void batch_rotate_pad_kernel(
-    Fp *__restrict__ dst,
-    const Fp *__restrict__ src,
-    uint32_t n_cols,
-    uint32_t segments,
-    uint32_t seg_len,
-    uint32_t padded_len
-) {
-    auto pos = threadIdx.x + blockIdx.x * blockDim.x;
-    auto poly = blockIdx.y + blockIdx.z * gridDim.y;
-
-    if (poly >= n_cols * segments) {
-        return;
-    }
-    if (pos < seg_len) {
-        auto next_pos = pos + 1;
-        auto next_poly = poly;
-        if (next_pos == seg_len) {
-            next_pos = 0;
-            next_poly += 1;
-            // wrap to the start of this column once its last segment is passed
-            if (next_poly % segments == 0) {
-                next_poly -= segments;
-            }
-        }
-        dst[padded_len * poly + pos] = src[seg_len * next_poly + next_pos];
-    } else if (pos < padded_len) {
-        dst[padded_len * poly + pos] = Fp(0);
-    }
-}
-
-// In-place lift of a column-major buffer whose columns are col_stride apart: rows [0, lifted_rows) of
-// each column become the first base_rows rows repeated periodically. Rows past lifted_rows keep their
-// current contents.
-__global__ void lift_padded_matrix_evals_kernel(
-    Fp *__restrict__ buf,
-    uint32_t n_cols,
-    uint32_t base_rows,
-    uint32_t lifted_rows,
-    uint32_t col_stride
-) {
-    auto r = threadIdx.x + blockIdx.x * blockDim.x;
-    auto c = threadIdx.y + blockIdx.y * blockDim.y;
-    if (r >= lifted_rows || c >= n_cols) {
-        return;
-    }
-    // for r < base_rows this rewrites the value already there
-    buf[c * col_stride + r] = buf[c * col_stride + (r % base_rows)];
-}
-
-// Inverse of the lift: keeps every step-th row of each column. Caller ensures src_rows == dst_rows * step.
+// Keeps every step-th row of each column. Caller ensures src_rows == dst_rows * step.
 __global__ void collapse_strided_matrix_kernel(
     Fp *__restrict__ dst,
     const Fp *__restrict__ src,
@@ -236,15 +181,6 @@ extern "C" int _kb_matrix_transpose_fp(Fp *dst, const Fp *src, size_t ncols, siz
     return launch_transpose(dst, src, ncols, nrows);
 }
 
-extern "C" int _kb_matrix_transpose_fpext(
-    FpExt *dst,
-    const FpExt *src,
-    size_t ncols,
-    size_t nrows
-) {
-    return launch_transpose(dst, src, ncols, nrows);
-}
-
 extern "C" int _kb_matrix_get_rows_fp(
     Fp *dst,
     const Fp *src,
@@ -276,36 +212,6 @@ extern "C" int _kb_split_ext_to_base_col_major_matrix(
     auto [grid, block] = kernel_launch_params(rows);
     split_ext_to_base_col_major_matrix_kernel<<<grid, block>>>(
         base_cols, ext_cols, total_len, rows
-    );
-    return CHECK_KERNEL();
-}
-
-extern "C" int _kb_batch_rotate_pad(
-    Fp *dst,
-    const Fp *src,
-    uint32_t n_cols,
-    uint32_t segments, // segments per column
-    uint32_t seg_len,
-    uint32_t padded_len
-) {
-    auto [grid, block] = kernel_launch_params(padded_len);
-    auto n_polys = n_cols * segments;
-    grid.y = std::min(n_polys, GRID_YZ_LIMIT);
-    grid.z = (n_polys + grid.y - 1) / grid.y;
-    batch_rotate_pad_kernel<<<grid, block>>>(dst, src, n_cols, segments, seg_len, padded_len);
-    return CHECK_KERNEL();
-}
-
-extern "C" int _kb_lift_padded_matrix_evals(
-    Fp *buf,
-    uint32_t n_cols,
-    uint32_t base_rows,
-    uint32_t lifted_rows,
-    uint32_t col_stride
-) {
-    auto [grid, block] = kernel_launch_2d_params(lifted_rows, n_cols);
-    lift_padded_matrix_evals_kernel<<<grid, block>>>(
-        buf, n_cols, base_rows, lifted_rows, col_stride
     );
     return CHECK_KERNEL();
 }

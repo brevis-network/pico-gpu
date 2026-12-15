@@ -51,11 +51,6 @@ namespace pico_gpu::instruction {
     return instruction.opcode == Opcode::ECALL;
   }
 
-  __PICO_HOSTDEV__ inline bool is_jump_instruction_u64(const InstructionU64& instruction)
-  {
-    return instruction.opcode == Opcode::JAL || instruction.opcode == Opcode::JALR;
-  }
-
   __PICO_HOSTDEV__ inline bool is_memory_instruction_u64(const InstructionU64& instruction)
   {
     switch (instruction.opcode) {

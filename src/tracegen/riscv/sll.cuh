@@ -19,8 +19,6 @@ namespace pico_gpu::sll_u64 {
   using namespace pico_gpu::byte;
   using namespace pico_gpu::divrem;
 
-  static constexpr size_t SLL_WORD_SIZE = 4;
-
   /// u64 ShiftLeftValueCols matching Rust layout (#[repr(C)]).
   template <typename T>
   struct ShiftLeftValueColsU64 {

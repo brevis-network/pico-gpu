@@ -39,13 +39,6 @@ struct UnstackedSlice {
     uint32_t stacked_col_idx;
 };
 
-struct ColumnFoldArgs {
-    const Fp *__restrict__ src;
-    FpExt *__restrict__ dst;
-    uint32_t height;
-    uint32_t width;
-};
-
 // Reads entry `pos` of the eq table for a hypercube of `n_cube` points (segments are stored at
 // offset `n_cube`).
 __device__ __forceinline__ FpExt eq_seg_at(const FpExt *segments, uint32_t n_cube, uint32_t pos) {
@@ -59,29 +52,6 @@ __device__ __forceinline__ uint32_t prev_on_cube(uint32_t pos, uint32_t n_cube) 
 
 // Multilinear eq for one variable: eq(a, b) = a*b + (1-a)*(1-b).
 __device__ __forceinline__ Fp eq_bit(Fp a, Fp b) { return Fp::one() - a - b + Fp(2) * a * b; }
-
-__device__ __forceinline__ Fp bary_eval_strided(
-    const Fp *vals,
-    uint32_t vals_len,
-    uint32_t pt,
-    uint32_t blowup,               // large domain size / skip domain size
-    const Fp *inv_denoms_at_pt,    // Lagrange denominators already specialised to `pt`
-    const Fp *omega_pows,
-    uint32_t dom
-) {
-    Fp acc = Fp::zero();
-    uint32_t step = vals_len >= dom ? 1 : dom / vals_len;
-    if (pt % blowup == 0) {
-        auto j = pt / blowup;
-        if (j % step == 0)
-            acc = vals[j / step];
-    } else {
-        for (int k = 0; k < (dom / step); k++) {
-            acc += vals[k] * omega_pows[k * step] * inv_denoms_at_pt[k * step];
-        }
-    }
-    return acc;
-}
 
 // Round 0 (SP_DEG = 1). Produces per-block partial sums of three polynomials, evaluated on the
 // identity coset only; the CPU later recombines them with NTT-based multiplication, so no

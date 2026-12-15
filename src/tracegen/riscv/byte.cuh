@@ -94,19 +94,6 @@ namespace pico_gpu::byte {
   }
 
   template <class F>
-  __global__ void byte_events_to_trace_kernel(
-    const ByteLookupEvent* events, const uint32_t* multiplicities, size_t count, F* trace_matrix, size_t num_cols)
-  {
-    // Calculate thread index
-    size_t idx = blockIdx.x * blockDim.x + threadIdx.x;
-    if (idx >= count) return;
-
-    const ByteLookupEvent& e = events[idx];
-    uint16_t row_index = (uint16_t(e.b) << 8) + uint16_t(e.c);
-    trace_matrix[row_index * num_cols + uint8_t(e.opcode)] = F::from_canonical_u32(multiplicities[idx]);
-  }
-
-  template <class F>
   __global__ void byte_preprocess_bitrange_kernel(F* trace_matrix, const size_t num_cols)
   {
     const size_t idx = blockIdx.x * blockDim.x + threadIdx.x;
@@ -158,9 +145,7 @@ namespace pico_gpu::byte {
     return RustError{cudaSuccess};
   } // generate_preprocessed
 
-  static constexpr size_t NUM_ROWS = 1 << 17; // 131072 (65536 base + 65536 BitRange)
   static constexpr size_t NUM_BYTE_MULT_COLS = 10;
-  static constexpr size_t TRACE_SIZE = NUM_ROWS * NUM_BYTE_MULT_COLS;
 
   /// Initialize byte trace GPU memory with zeros.
   template <class F>
@@ -275,7 +260,6 @@ namespace pico_gpu::byte {
     } else {
       row_index = (1u << 16) + ((uint16_t(b) << 8) | uint16_t(c)) + (1u << num_bits);
     }
-    // Bounds check: NUM_ROWS = 1 << 17 = 131072
     if (row_index >= (1u << 17)) return;
     const uint32_t trace_index = row_index * NUM_BYTE_MULT_COLS + uint8_t(ByteOpcode::BitRange);
 

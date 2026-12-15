@@ -20,7 +20,6 @@ namespace pico_gpu::divrem {
 
   static constexpr size_t U64_WORD_SIZE = 4;
   static constexpr size_t U64_LONG_WORD_SIZE = 8;
-  static constexpr size_t U64_WORD_BYTE_SIZE = 8;
   static constexpr size_t U64_LONG_WORD_BYTE_SIZE = 16;
 
   // ─── u64-specific gadget structs matching Rust layout ──────────────────
@@ -143,7 +142,6 @@ namespace pico_gpu::divrem {
   __device__ inline bool is_signed_word_op(Opcode op) { return op == Opcode::DIVW || op == Opcode::REMW; }
   __device__ inline bool is_unsigned_word_op(Opcode op) { return op == Opcode::DIVUW || op == Opcode::REMUW; }
   __device__ inline bool is_word_op(Opcode op) { return is_signed_word_op(op) || is_unsigned_word_op(op); }
-  __device__ inline bool is_signed_op(Opcode op) { return is_signed_64bit_op(op) || is_signed_word_op(op); }
 
   __device__ inline uint8_t get_msb_u64(uint64_t a) { return (uint8_t)((a >> 63) & 1); }
 
