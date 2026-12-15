@@ -53,7 +53,7 @@ Tested with CUDA 13 on GeForce RTX 5090 (compute capability 12.0).
 |---|---|
 | `src/common/` | Launch helpers, error handling, out-of-memory recovery, shared device utilities |
 | `src/field/` | KoalaBear field and extensions: `kb31_t` (trace generation) and `fp.h` / `fpext.h` (prover) |
-| `src/hash/poseidon2/` | KoalaBear width-16 Poseidon2: the trace-generation kernels and the prover's hashing, sharing one parameter header |
+| `src/hash/poseidon2/` | KoalaBear width-16 Poseidon2 for prover hashing and the permutation parameters shared with recursion trace generation |
 | `src/prover/` | Multilinear prover kernels: sumcheck, WHIR, stacked reduction, Merkle commitment, sponge |
 | `src/prover/dag/` | Encoding and evaluation of the constraint DAG |
 | `src/prover/logup_zerocheck/` | LogUp-GKR and zerocheck kernels |

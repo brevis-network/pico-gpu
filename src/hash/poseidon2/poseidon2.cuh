@@ -98,7 +98,7 @@ static __device__ __constant__ Fp INTERNAL_ROUND_CONSTANTS[20] = {
 
 // The S-box and the internal matrix below are written out for this exact shape.
 static_assert(::poseidon2::alpha == 3, "sbox_d3 implements the x^3 S-box");
-static_assert(::poseidon2::state_width == 16, "internal_layer_mat_mul_kb is written for width 16");
+static_assert(::poseidon2::state_width == 16, "poseidon2_mix_kb is written for width 16");
 
 // S-box: x^3 for KoalaBear (alpha = 3)
 // Fused x^3 (ported from FRI merkle_tree.cu sbox_cube): skip the intermediate
@@ -144,19 +144,7 @@ static __device__ void do_full_sboxes_kb(Fp *cells) {
     }
 }
 
-static __device__ void do_partial_sbox_kb(Fp *cells) {
-    cells[0] = sbox_d3(cells[0]);
-}
-
-// Field helpers: kb31_t uses mont32_t but lacks doubled()/halve() methods
-// doubled(x) = x + x;  halve(x) = x * inv2 where inv2 = (P+1)/2 = 1065353217
 static __device__ __forceinline__ Fp kb_dbl(Fp x)  { return x + x; }
-// KoalaBear inv2 = (2130706433+1)/2 = 1065353217  →  Fp{1065353217} converts to Montgomery
-// IMPORTANT: must use int literal (not uint32_t) so kb31_t(int) constructor is called,
-// which performs the Montgomery conversion val = (1065353217 << 32) % P.
-// FIX_APPLIED_V2: kb_hlv now uses int literal for correct Montgomery form
-static __device__ __forceinline__ Fp kb_hlv(Fp x)  { return x * Fp{1065353217}; }
-
 // Multiply a 4-element vector by circulant MDS [2,3,1,1]
 static __device__ void multiply_by_4x4_circulant_kb(Fp *x) {
     Fp t01 = x[0] + x[1];
@@ -193,67 +181,10 @@ static __device__ void add_round_constants_full_kb(const Fp *rc, Fp *cells, uint
     }
 }
 
-// Helper: x / 2^n via repeated halving (uses kb_hlv for kb31_t compatibility)
-static __device__ __forceinline__ Fp halve_n(Fp x, int n) {
-    for (int i = 0; i < n; i++) x = kb_hlv(x);
-    return x;
-}
-
-// Internal matrix diagonal:
-// V = [-2, 1, 2, 1/2, 3, 4, -1/2, -3, -4, 1/2^8, 1/8, 1/2^24, -1/2^8, -1/8, -1/16, -1/2^24]
-static __device__ __forceinline__ void internal_layer_mat_mul_kb(Fp *cells) {
-    // Compute sum = cells[1] + cells[2] + ... + cells[15]
-    Fp part_sum = cells[1];
-    for (uint i = 2; i < CELLS; i++) {
-        part_sum = part_sum + cells[i];
-    }
-    Fp full_sum = part_sum + cells[0];
-
-    // cells[0] gets coefficient -2: part_sum - cells[0]
-    cells[0] = part_sum - cells[0];
-
-    // cells[1]: +1  → += full_sum
-    cells[1] = cells[1] + full_sum;
-    // cells[2]: +2  → x+x + full_sum
-    cells[2] = kb_dbl(cells[2]) + full_sum;
-    // cells[3]: +1/2 → halve + full_sum
-    cells[3] = kb_hlv(cells[3]) + full_sum;
-    // cells[4]: +3  → dbl+orig + full_sum
-    cells[4] = full_sum + kb_dbl(cells[4]) + cells[4];
-    // cells[5]: +4  → dbl(dbl) + full_sum
-    cells[5] = full_sum + kb_dbl(kb_dbl(cells[5]));
-    // cells[6]: -1/2 → full_sum - halve
-    cells[6] = full_sum - kb_hlv(cells[6]);
-    // cells[7]: -3  → full_sum - (dbl+orig)
-    cells[7] = full_sum - (kb_dbl(cells[7]) + cells[7]);
-    // cells[8]: -4  → full_sum - dbl(dbl)
-    cells[8] = full_sum - kb_dbl(kb_dbl(cells[8]));
-    // cells[9]:  +1/2^8 → halve 8 times + full_sum
-    cells[9] = halve_n(cells[9], 8) + full_sum;
-    // cells[10]: +1/8 = 1/2^3 → halve 3 times + full_sum
-    cells[10] = halve_n(cells[10], 3) + full_sum;
-    // cells[11]: +1/2^24 → halve 24 times + full_sum
-    cells[11] = halve_n(cells[11], 24) + full_sum;
-    // cells[12]: -1/2^8 → full_sum - halve_8
-    cells[12] = full_sum - halve_n(cells[12], 8);
-    // cells[13]: -1/8 = -1/2^3 → full_sum - halve_3
-    cells[13] = full_sum - halve_n(cells[13], 3);
-    // cells[14]: -1/16 = -1/2^4 → full_sum - halve_4
-    cells[14] = full_sum - halve_n(cells[14], 4);
-    // cells[15]: -1/2^24 → full_sum - halve_24
-    cells[15] = full_sum - halve_n(cells[15], 24);
-}
-
 static __device__ void full_round_half_kb(const Fp *rc, Fp *cells, uint round) {
     add_round_constants_full_kb(rc, cells, round);
     do_full_sboxes_kb(cells);
     multiply_by_m_ext_kb(cells);
-}
-
-static __device__ void partial_round_kb(Fp *cells, uint round) {
-    cells[0] = cells[0] + INTERNAL_ROUND_CONSTANTS[round];
-    do_partial_sbox_kb(cells);
-    internal_layer_mat_mul_kb(cells);
 }
 
 // Reduce a uint64 sum of up to 15 raw Montgomery residues (< MOD < 2^31 each) to a canonical
@@ -275,9 +206,7 @@ static __device__ __forceinline__ Fp kb_field_sum_u64(uint64_t v) {
 //      round instead of a serial 15-add chain; the next round's part_sum is accumulated as a
 //      uint64 of raw residues during the M_int update (independent adds, no field reductions)
 //      and reduced once via kb_field_sum_u64.
-//   3. Diagonal 1/2^k multiplications use mont32_t's fused `>> k` (3 instructions for k > 2)
-//      instead of halve_n's k sequential Montgomery multiplications (was 8/3/24/8/3/4/24 muls
-//      per round for cells 9..15 — ~1400 muls per permutation removed).
+//   3. Diagonal multiplications by inverse powers of two use mont32_t's fused shifts.
 static __device__ void poseidon2_mix_kb(Fp *cells) {
     // Initial linear layer
     multiply_by_m_ext_kb(cells);

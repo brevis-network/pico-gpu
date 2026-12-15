@@ -14,42 +14,6 @@ __host__ __inline__ void checkCudaError(cudaError_t error, const char* message)
   }
 }
 
-// Basic kernel that generates xs and computes selectors in one pass
-template <class F>
-__global__ void basic_selectors_kernel(
-  const F* coset_constants, // [coset_1, coset_2, subgroup_last, generator, shift]
-  size_t xs_len,
-  size_t evals_len,
-  const F* evals,
-  F* is_first_row,
-  F* is_last_row,
-  F* is_transition,
-  F* inv_zeroifier)
-{
-  uint32_t idx = blockIdx.x * blockDim.x + threadIdx.x;
-
-  if (idx < xs_len) {
-    // Generate x value on-the-fly: shift * generator^idx
-    F gen_power = coset_constants[3] ^ idx; // generator^idx
-    F x = coset_constants[4] * gen_power;   // shift * generator^idx
-
-    // Get corresponding eval value (cycling through evals)
-    size_t cycle_idx = idx % evals_len;
-    F eval_val = evals[cycle_idx];
-    F inv_eval = eval_val.reciprocal();
-
-    // Compute selectors
-    F denom1 = x - coset_constants[0]; // x - coset_1
-    F denom2 = x - coset_constants[1]; // x - coset_2
-    F denom3 = x - coset_constants[2]; // x - subgroup_last
-
-    is_first_row[idx] = denom1.reciprocal() * eval_val;
-    is_last_row[idx] = denom2.reciprocal() * eval_val;
-    is_transition[idx] = denom3; // Note: not multiplied by eval_val
-    inv_zeroifier[idx] = inv_eval;
-  }
-}
-
 // Shared memory + vectorized kernel (for small evals_len <= 1024)
 template <class F>
 __global__ void shared_mem_vectorized_kernel(
