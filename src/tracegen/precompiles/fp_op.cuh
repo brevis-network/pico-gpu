@@ -107,31 +107,6 @@ namespace pico_gpu::fp_op {
     return true; // Equal
   }
 
-  // Add a 32-bit scalar to a multi-precision integer 'arr' in place.
-  template <const int NumWords>
-  __PICO_HOSTDEV__ inline void add_scalar_to_words(uint32_t* arr, uint32_t val, uint32_t* out)
-  {
-    uint64_t carry = val;
-    for (int i = 0; i < NumWords; ++i) {
-      uint64_t sum = static_cast<uint64_t>(arr[i]) + carry;
-      out[i] = static_cast<uint32_t>(sum);
-      carry = sum >> 32;
-    }
-  }
-
-  // Add a 32-bit scalar to a multi-precision integer 'arr' in place.
-  template <const int NumWords>
-  __PICO_HOSTDEV__ inline void add_scalar_to_words_inplace(uint32_t* arr, uint32_t val)
-  {
-    uint64_t carry = val;
-    for (int i = 0; i < NumWords; ++i) {
-      if (carry == 0) break;
-      uint64_t sum = static_cast<uint64_t>(arr[i]) + carry;
-      arr[i] = static_cast<uint32_t>(sum);
-      carry = sum >> 32;
-    }
-  }
-
   // Compute (x + y) mod modulus_words. result_out = x + y - k*modulus.
   // carry_out[0] is 1 if x+y >= modulus_words, 0 otherwise. Other carry_out elements are 0.
   template <const int NumWords, const int NumLimbs>
@@ -184,19 +159,6 @@ namespace pico_gpu::fp_op {
     return static_cast<uint32_t>(carry);
   }
 
-  // Adds a and b, stores in res, returns the carry-out. res = a + b.
-  template <const int NumWords>
-  __PICO_HOSTDEV__ inline uint32_t add_words_with_carry_norestrict(const uint32_t* a, const uint32_t* b, uint32_t* res)
-  {
-    uint64_t carry = 0ULL;
-    for (int i = 0; i < NumWords; ++i) {
-      uint64_t sum = static_cast<uint64_t>(a[i]) + b[i] + carry;
-      res[i] = static_cast<uint32_t>(sum);
-      carry = sum >> 32;
-    }
-    return static_cast<uint32_t>(carry);
-  }
-
   // Subtracts b from a, stores in res, returns the borrow. res = a - b.
   template <const int NumWords>
   __PICO_HOSTDEV__ inline uint32_t
@@ -232,23 +194,6 @@ namespace pico_gpu::fp_op {
       }
     }
     return static_cast<uint32_t>(borrow);
-  }
-
-  // Calculates mid = floor((low + high) / 2) for multi-precision integers.
-  template <const int NumWords>
-  __PICO_HOSTDEV__ inline void calculate_floored_average_words(
-    uint32_t* __restrict__ mid, const uint32_t* __restrict__ low, const uint32_t* __restrict__ high)
-  {
-    uint32_t temp_sum[NumWords];
-    uint32_t carry_from_add = add_words_with_carry<NumWords>(low, high, temp_sum); // temp_sum = low + high
-
-    // Perform right shift by 1 on (carry_from_add << (NumWords*32) | temp_sum)
-    uint32_t prev_word_msb_as_carry = carry_from_add & 1U; // MSB of sum is LSB of carry_from_add
-    for (int i = NumWords - 1; i >= 0; --i) {              // Iterate from MSW to LSW
-      uint32_t current_word = temp_sum[i];
-      mid[i] = (current_word >> 1) | (prev_word_msb_as_carry << 31);
-      prev_word_msb_as_carry = current_word & 1U; // LSB of current word becomes carry for next (lower) word
-    }
   }
 
   // Compute vanishing polynomial coefficients for an addition:
@@ -1177,115 +1122,6 @@ namespace pico_gpu::fp_op {
     // also store result/carry into columns
     words_to_t_bytes_le<F, NumWords, NumLimbs>(final_result, cols.result._0, byte_trace);
     words_to_t_bytes_le<F, NumWords, NumLimbs>(final_carry, cols.carry._0, byte_trace);
-  }
-
-  // populate for FieldDenCols
-  // calculates a / (1 + b) if sign
-  // calculates a / (1 - b) if !sign
-  template <
-    class F,
-    const int NumWords,
-    const int NumLimbs,
-    const int NumWitnesses,
-    const int BitsPerLimb,
-    const int WitnessOffset>
-  __PICO_HOSTDEV__ inline void populate_den(
-    FieldDenCols<F, NumLimbs, NumWitnesses>& cols, // output columns
-    const uint32_t a[NumWords],                    // input a
-    const uint32_t b[NumWords],                    // input b
-    uint32_t result[NumWords],                     // output result
-    const uint32_t modulus[NumWords],              // modulus
-    const uint32_t mod_minus_two[NumWords],        // modulus - 2 for inv
-    bool sign,                                     // sign
-    F* byte_trace)
-  {
-    uint32_t minus_b_int[NumWords];
-    mod_sub_words<NumWords>(modulus, b, minus_b_int, modulus, false);
-    uint32_t b_signed[NumWords];
-    if (sign) {
-      for (int i = 0; i < NumWords; i++) {
-        b_signed[i] = b[i];
-      }
-    } else {
-      for (int i = 0; i < NumWords; i++) {
-        b_signed[i] = minus_b_int[i];
-      }
-    }
-    uint32_t denominator[NumWords];
-    add_scalar_to_words<NumWords>(b_signed, 1, denominator);
-    uint32_t den_inv[NumWords];
-    modpow_words<NumWords, NumLimbs>(denominator, mod_minus_two, modulus, den_inv);
-    // uint32_t result[NumWords]; // already declared in arg
-    mod_mul_words<NumWords, NumLimbs>(a, den_inv, modulus, result);
-    uint32_t equation_lhs[2 * NumWords];
-    full_multiply_words_to_double_words<NumWords>(b, result, equation_lhs);
-    uint32_t doublewide_result_a[2 * NumWords] = {0};
-    if (sign) {
-      for (int i = 0; i < NumWords; i++) {
-        doublewide_result_a[i] = result[i];
-      }
-    } else {
-      for (int i = 0; i < NumWords; i++) {
-        doublewide_result_a[i] = a[i];
-      }
-    }
-    add_words_with_carry_norestrict<2 * NumWords>(equation_lhs, doublewide_result_a, equation_lhs);
-    uint32_t equation_rhs[2 * NumWords] = {0};
-    if (sign) {
-      for (int i = 0; i < NumWords; i++) {
-        equation_rhs[i] = a[i];
-      }
-    } else {
-      for (int i = 0; i < NumWords; i++) {
-        equation_rhs[i] = result[i];
-      }
-    }
-    uint32_t difference[2 * NumWords] = {0};
-    sub_words_with_borrow<2 * NumWords>(equation_lhs, equation_rhs, difference);
-    uint32_t carry[NumWords];
-    uint32_t remainder_should_be_zero[NumWords];
-    divide_double_words_by_words_binary_search<NumWords>(difference, modulus, carry, remainder_should_be_zero, false);
-
-    uint8_t a_bytes[NumLimbs];
-    uint8_t b_bytes[NumLimbs];
-    uint8_t p_bytes[NumLimbs];
-    uint8_t result_bytes[NumLimbs];
-    uint8_t carry_bytes[NumLimbs];
-    int64_t p_b_result[2 * NumLimbs - 1];
-    int64_t p_carry_p[2 * NumLimbs - 1];
-    words_to_bytes_le<NumWords, NumLimbs>(a, a_bytes);
-    words_to_bytes_le<NumWords, NumLimbs>(b, b_bytes);
-    words_to_bytes_le<NumWords, NumLimbs>(modulus, p_bytes);
-    words_to_bytes_le<NumWords, NumLimbs>(result, result_bytes);
-    words_to_bytes_le<NumWords, NumLimbs>(carry, carry_bytes);
-    poly_mul_coeffs<NumLimbs>(b_bytes, result_bytes, p_b_result);
-    poly_mul_coeffs<NumLimbs>(carry_bytes, p_bytes, p_carry_p);
-
-    int64_t p_vanishing[2 * NumLimbs - 1];
-    // p_vanishing = p_b * p_result - p_carry * p_p
-    for (int i = 0; i < 2 * NumLimbs - 1; i++) {
-      p_vanishing[i] = p_b_result[i] - p_carry_p[i];
-    }
-
-    // p_vanishing = p_b * p_result + f(sign) * (p_result - p_a) - p_carry * p_p
-    for (int i = 0; i < NumLimbs; i++) {
-      int64_t diff = sign ? result_bytes[i] - a_bytes[i] : a_bytes[i] - result_bytes[i];
-      p_vanishing[i] += diff;
-    }
-
-    // 6. Compute quotient polynomial Q_prime(X) = V(X) / (X - base)
-    // Degree of Q_prime(X) is NumWitnesses, 2*NumLimbs - 2 or 2*NumLimbs - 1 when the modulus is 1 << 8 * NumLimbs.
-    constexpr int QuotientOutputCoeffsSize = NumWitnesses;
-    int64_t q_prime_coeffs[QuotientOutputCoeffsSize];
-    synthetic_division_mul<NumLimbs, BitsPerLimb, NumWitnesses>(p_vanishing, q_prime_coeffs);
-
-    // 7. Generate witness values from Q_prime(X)
-    fill_witness_limbs_mul<F, NumWitnesses, WitnessOffset>(
-      q_prime_coeffs, cols.witness._0, byte_trace);
-
-    // also store result/carry into columns
-    words_to_t_bytes_le<F, NumWords, NumLimbs>(result, cols.result._0, byte_trace);
-    words_to_t_bytes_le<F, NumWords, NumLimbs>(carry, cols.carry._0, byte_trace);
   }
 
   // Convert uint64_t dwords to uint32_t words (little-endian).

@@ -76,15 +76,6 @@ namespace pico_gpu::curves {
       return AffinePoint<NumWords>(words, words + NumWords);
     }
 
-    // Convert to words in little-endian format
-    __PICO_HOSTDEV__ inline void write_to_words_le(uint32_t words[2 * NumWords]) const
-    {
-      for (size_t i = 0; i < NumWords; i++) {
-        words[i] = x[i];
-        words[i + NumWords] = y[i];
-      }
-    }
-
     // Operator overloads
     __PICO_HOSTDEV__ inline AffinePoint<NumWords> operator+(const AffinePoint<NumWords>& other) const
     {
