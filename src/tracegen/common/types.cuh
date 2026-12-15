@@ -45,15 +45,7 @@ namespace pico_gpu {
   /// modulus alone would permit a larger kind (asserted at keygen on the Rust side).
   constexpr static const uint32_t GLOBAL_KIND_SHIFT = CHUNK_CLK_BITS;
 
-  /// Ed25519
   constexpr static const size_t WORD_SIZE = 4;
-  constexpr static const size_t ED25519_LIMBS = 32;
-  constexpr static const size_t ED25519_WITNESS = 62;
-  constexpr static const size_t WORDS_FIELD_ELEM = ED25519_LIMBS / 4;
-  constexpr static const size_t WORDS_CURVE_POINT = ED25519_LIMBS / 2;
-  constexpr static const size_t BYTES_FIELD_ELEM = WORDS_FIELD_ELEM * WORD_SIZE;
-  constexpr static const size_t COMPRESSED_POINT_BYTES = 32;
-
   /// The number of bits in a byte.
   constexpr static const uintptr_t BYTE_SIZE = 8;
 
@@ -2202,19 +2194,6 @@ namespace pico_gpu {
     uint32_t prev_timestamp;
   };
 
-  /// EllipticCurveAddEvent — used by Edwards add (old u32-based memory records).
-  template <const int NumWords>
-  struct EllipticCurveAddEvent {
-    uint32_t chunk;
-    uint32_t clk;
-    uint32_t p_ptr;
-    uint32_t p[2 * NumWords];
-    uint32_t q_ptr;
-    uint32_t q[2 * NumWords];
-    MemoryWriteRecord p_memory_records[2 * NumWords];
-    MemoryReadRecord q_memory_records[2 * NumWords];
-  };
-
   /// WeierstrassAddEvent — used by Weierstrass add (u64 dword data, FfiEcMemory*Record).
   /// NumWordsDword = WordsCurvePoint (number of u64 dwords per curve point).
   template <const int NumWordsDword>
@@ -2397,43 +2376,6 @@ namespace pico_gpu {
     Limbs<T, NumWitness> witness;
   };
 
-  /// A set of columns to compute `FieldDen(a, b)` where `a`, `b` are field elements.
-  ///
-  /// `a / (1 + b)` if `sign`
-  /// `a / (1 - b) ` if `!sign`
-  ///
-  /// *Safety*: the operation assumes that the denominators are never zero. It is the responsibility
-  /// of the caller to ensure that condition.
-  template <typename T, int NumLimbs, int NumWitness>
-  struct FieldDenCols {
-    /// The result of `a den b`, where a, b are field elements
-    Limbs<T, NumLimbs> result;
-    Limbs<T, NumLimbs> carry;
-    Limbs<T, NumWitness> witness;
-  };
-
-  /// A set of columns to compute `EdAdd` where a, b are field elements.
-  /// Right now the number of limbs is assumed to be a constant, although this could be macro-ed
-  /// or made generic in the future.
-  template <typename T, int NumLimbs, int NumWitness>
-  struct EdAddAssignCols {
-    T is_real;
-    T chunk;
-    T clk;
-    T p_ptr;
-    T q_ptr;
-    MemoryWriteCols<T> p_access[WORDS_CURVE_POINT];
-    MemoryReadCols<T> q_access[WORDS_CURVE_POINT];
-    FieldInnerProductCols<T, NumLimbs, NumWitness> x3_numerator;
-    FieldInnerProductCols<T, NumLimbs, NumWitness> y3_numerator;
-    FieldOpCols<T, NumLimbs, NumWitness> x1_mul_y1;
-    FieldOpCols<T, NumLimbs, NumWitness> x2_mul_y2;
-    FieldOpCols<T, NumLimbs, NumWitness> f;
-    FieldOpCols<T, NumLimbs, NumWitness> d_mul_f;
-    FieldDenCols<T, NumLimbs, NumWitness> x3_ins;
-    FieldDenCols<T, NumLimbs, NumWitness> y3_ins;
-  };
-
   /// A set of columns to compute `WeierstrassDecompress` that decompresses a point on a Weierstrass
   /// curve.
   template <typename T, int NumWords, int NumLimbs, int NumWitnesses>
@@ -2455,54 +2397,6 @@ namespace pico_gpu {
     FieldSqrtCols<T, NumLimbs, NumWitnesses> y;
     FieldOpCols<T, NumLimbs, NumWitnesses> neg_y;
     FieldLtCols<T, NumLimbs, NumWitnesses> neg_y_range_check;
-  };
-
-  /// Edwards Decompress Event.
-  ///
-  /// This event is emitted when an edwards decompression operation is performed.
-  struct EdDecompressEvent {
-    /// The chunk number.
-    uint32_t chunk;
-    /// The clock cycle.
-    uint32_t clk;
-    /// The pointer to the point.
-    uint32_t ptr;
-    /// The sign bit of the point.
-    bool sign;
-    /// The comprssed y coordinate as a list of bytes.
-    uint8_t y_bytes[COMPRESSED_POINT_BYTES];
-    /// The decompressed x coordinate as a list of bytes.
-    uint8_t decompressed_x_bytes[BYTES_FIELD_ELEM];
-    /// The memory records for the x coordinate.
-    MemoryWriteRecord x_memory_records[WORDS_FIELD_ELEM];
-    /// The memory records for the y coordinate.
-    MemoryReadRecord y_memory_records[WORDS_FIELD_ELEM];
-  };
-
-  /// A set of columns to compute `EdDecompress` given a pointer to a 16 word slice formatted as such:
-  /// The 31st byte of the slice is the sign bit. The second half of the slice is the 255-bit
-  /// compressed Y (without sign bit).
-  ///
-  /// After `EdDecompress`, the first 32 bytes of the slice are overwritten with the decompressed X.
-  template <typename T, int NumLimbs, int NumWitness>
-  struct EdDecompressCols {
-    T is_real;
-    T chunk;
-    T clk;
-    T ptr;
-    T sign;
-    MemoryWriteCols<T> x_access[WORDS_FIELD_ELEM];
-    MemoryReadCols<T> y_access[WORDS_FIELD_ELEM];
-    FieldLtCols<T, NumLimbs, NumWitness> y_range;
-    FieldOpCols<T, NumLimbs, NumWitness> yy;
-    FieldOpCols<T, NumLimbs, NumWitness> u;
-    FieldOpCols<T, NumLimbs, NumWitness> dyy;
-    FieldOpCols<T, NumLimbs, NumWitness> v;
-    FieldOpCols<T, NumLimbs, NumWitness> u_div_v;
-    FieldSqrtCols<T, NumLimbs, NumWitness> x;
-    FieldOpCols<T, NumLimbs, NumWitness> neg_x;
-    /// Gadget to check if x is zero. This is used to ensure that when x is zero, sign must be 0.
-    IsZeroOperation<T> x_is_zero;
   };
 
   /// The preprocessed columns for the CommitPVHash instruction.
