@@ -25,28 +25,6 @@ namespace pico_gpu::riscv_memory_local_u64 {
     constexpr size_t FILL = 1;
   } // namespace step
 
-  __device__ inline void build_global_message_u64(
-    uint32_t* message, uint32_t chunk, uint32_t clk, uint64_t addr, uint64_t value)
-  {
-    const uint32_t a0 = static_cast<uint32_t>(addr & 0xFFFF);
-    const uint32_t a1 = static_cast<uint32_t>((addr >> 16) & 0xFFFF);
-    const uint32_t a2 = static_cast<uint32_t>((addr >> 32) & 0xFFFF);
-    const uint32_t v0 = static_cast<uint32_t>(value & 0xFFFF);
-    const uint32_t v1 = static_cast<uint32_t>((value >> 16) & 0xFFFF);
-    const uint32_t v2_lower = static_cast<uint32_t>((value >> 32) & 0xFF);
-    const uint32_t v2_upper = static_cast<uint32_t>((value >> 40) & 0xFF);
-    const uint32_t v3 = static_cast<uint32_t>((value >> 48) & 0xFFFF);
-
-    message[0] = chunk;
-    message[1] = clk;
-    message[2] = a0;
-    message[3] = a1;
-    message[4] = a2;
-    message[5] = v0 + (v2_lower << 16);
-    message[6] = v1 + (v2_upper << 16);
-    message[7] = v3;
-  }
-
   template <class F>
   __device__ inline void write_word_from_u64(Word<F>& word, uint64_t value)
   {

@@ -218,35 +218,4 @@ namespace pico_gpu {
       TO_CUDA_T(0xD03CC744A2888AE4), TO_CUDA_T(0x0CAA232946C5E7E1) // MSB
     };
   } // namespace params_bls12381
-
-  namespace params_ed25519 {
-    static constexpr int NumLimbs = 32;
-    static constexpr int NumWords =
-      NumLimbs / 4; // 32 limbs = 8 u32 words, corresponding to WordsFieldElement in CPU code.
-    static constexpr int NumWitnesses = 62;
-    static constexpr int WitnessOffset = 1 << 14;
-
-    // Ed25519 modulus (p) in little-endian u32 words.
-    static __device__ __constant__ __align__(16) const uint32_t MODULUS[NumWords] = {
-      TO_CUDA_T(0xffffffffffffffed), // LSB
-      TO_CUDA_T(0xffffffffffffffff), TO_CUDA_T(0xffffffffffffffff),
-      TO_CUDA_T(0x7fffffffffffffff) // MSB
-    };
-
-    // MODULUS - 2 (p-2) in little-endian u32 words.
-    // Used for modular inverse via Fermat's Little Theorem: a^(p-2) mod p.
-    static __device__ __constant__ __align__(16) const uint32_t MOD_MINUS_TWO[NumWords] = {
-      TO_CUDA_T(0xffffffffffffffeb), // LSB
-      TO_CUDA_T(0xffffffffffffffff), TO_CUDA_T(0xffffffffffffffff),
-      TO_CUDA_T(0x7fffffffffffffff) // MSB
-    };
-
-    // Edwards d value (ax^2 + y^2 = 1 + d x^2 + y^2)
-    static __device__ __constant__ __align__(16) const uint32_t EDWARDS_D[NumWords] = {
-      TO_CUDA_T(0x75eb4dca135978a3), // LSB
-      TO_CUDA_T(0x00700a4d4141d8ab),
-      TO_CUDA_T(0x8cc740797779e898),
-      TO_CUDA_T(0x52036cee2b6ffe73), // MSB
-    };
-  } // namespace params_ed25519
 } // namespace pico_gpu

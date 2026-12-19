@@ -5,6 +5,7 @@
 
 #include "tracegen/common/types.cuh"
 #include "tracegen/precompiles/fp_op.cuh"
+#include "tracegen/precompiles/field_equation.cuh"
 #include "tracegen/precompiles/fp_lt.cuh"
 #include "tracegen/precompiles/curves.cuh"
 #include "tracegen/riscv/memory_read_write.cuh"
@@ -106,13 +107,15 @@ namespace pico_gpu::curve_op {
     }
   }
 
-  /// Populate field operations for Weierstrass curve point addition (u64 version).
-  /// Computes: result = p + q using the formula:
-  /// slope = (q.y - p.y) / (q.x - p.x)
-  /// x3 = slope^2 - p.x - q.x
-  /// y3 = slope * (p.x - x3) - p.y
+  /// Populate the four field equations of Weierstrass curve point addition, as Pico's
+  /// `WeierstrassAddAssignChip::populate_field_ops` lists them, with λ the slope and p the modulus:
   ///
-  /// NumWords here is the number of u32 words per field element (= Limbs/4).
+  /// - inverse * q.x + p^2 - inverse * p.x - 1           (q.x != p.x, so λ is unique)
+  /// - λ * q.x + p.y + p^2 - λ * p.x - q.y               (λ = (q.y - p.y) / (q.x - p.x))
+  /// - λ * λ + 3p - p.x - q.x - x3                       (x3 = λ^2 - p.x - q.x)
+  /// - λ * p.x + p^2 - λ * x3 - p.y - y3                 (y3 = λ (p.x - x3) - p.y)
+  ///
+  /// each a multiple of p. NumWords here is the number of u32 words per field element (= Limbs/4).
   template <
     class F,
     const int NumWords,
@@ -121,7 +124,7 @@ namespace pico_gpu::curve_op {
     const int NumBitsPerLimb,
     const int WitnessOffset,
     bool UseScratch = false>
-  __device__ void populate_field_ops(
+  __PICO_HOSTDEV__ void populate_field_ops(
     WeierstrassAddAssignCols<F, NumWords, NumLimbs, NumWitnesses>& col,
     const AffinePoint<NumWords>& p,
     const AffinePoint<NumWords>& q,
@@ -132,68 +135,72 @@ namespace pico_gpu::curve_op {
     F* byte_trace,
     fp_op::FpScratch<NumLimbs, NumWitnesses>* scratch = nullptr)
   {
-    // slope_numerator = q.y - p.y
-    uint32_t slope_numerator[NumWords];
-    fp_op::populate_sub<F, NumWords, NumLimbs, NumWitnesses, NumBitsPerLimb, WitnessOffset>(
-      col.slope_numerator, q.y, p.y, slope_numerator, modulus, false, byte_trace);
+    using namespace field_equation;
 
-    // slope_denominator = q.x - p.x
-    uint32_t slope_denominator[NumWords];
-    fp_op::populate_sub<F, NumWords, NumLimbs, NumWitnesses, NumBitsPerLimb, WitnessOffset>(
-      col.slope_denominator, q.x, p.x, slope_denominator, modulus, false, byte_trace);
+    // The values.
+    uint32_t denominator[NumWords], numerator[NumWords], t[NumWords];
+    uint32_t inverse[NumWords], slope[NumWords], x3[NumWords], y3[NumWords];
+    mod_sub<NumWords>(q.x, p.x, modulus, denominator);
+    mod_inverse<NumWords, NumLimbs>(denominator, modulus, mod_minus_two, rr, m0, inverse);
+    mod_sub<NumWords>(q.y, p.y, modulus, numerator);
+    fp_op::mod_mul_words<NumWords, NumLimbs>(numerator, inverse, modulus, slope);
+    fp_op::mod_mul_words<NumWords, NumLimbs>(slope, slope, modulus, t);
+    mod_sub<NumWords>(t, p.x, modulus, t);
+    mod_sub<NumWords>(t, q.x, modulus, x3);
+    mod_sub<NumWords>(p.x, x3, modulus, t);
+    fp_op::mod_mul_words<NumWords, NumLimbs>(slope, t, modulus, t);
+    mod_sub<NumWords>(t, p.y, modulus, y3);
 
-    // inverse_check = 1 / slope_denominator (verifies denominator != 0)
-    // For padding rows (all zeros), denominator is 0 — use 0/0=0.
-    bool denom_is_zero = true;
-    for (int i = 0; i < NumWords; i++) {
-      if (slope_denominator[i] != 0) { denom_is_zero = false; break; }
-    }
-    uint32_t inverse_numerator[NumWords] = {0};
-    if (!denom_is_zero) inverse_numerator[0] = 1;
-    uint32_t inverse_result[NumWords];
-    fp_op::populate_div_mont<F, NumWords, NumLimbs, NumWitnesses, NumBitsPerLimb, WitnessOffset, UseScratch>(
-      col.inverse_check, inverse_numerator, slope_denominator, inverse_result, modulus, mod_minus_two, rr, m0, byte_trace, scratch);
+    // Their limbs.
+    uint8_t px[NumLimbs], py[NumLimbs], qx[NumLimbs], qy[NumLimbs], m[NumLimbs];
+    uint8_t inv[NumLimbs], l[NumLimbs], x[NumLimbs], y[NumLimbs];
+    fp_op::words_to_bytes_le<NumWords, NumLimbs>(p.x, px);
+    fp_op::words_to_bytes_le<NumWords, NumLimbs>(p.y, py);
+    fp_op::words_to_bytes_le<NumWords, NumLimbs>(q.x, qx);
+    fp_op::words_to_bytes_le<NumWords, NumLimbs>(q.y, qy);
+    fp_op::words_to_bytes_le<NumWords, NumLimbs>(modulus, m);
+    fp_op::words_to_bytes_le<NumWords, NumLimbs>(inverse, inv);
+    fp_op::words_to_bytes_le<NumWords, NumLimbs>(slope, l);
+    fp_op::words_to_bytes_le<NumWords, NumLimbs>(x3, x);
+    fp_op::words_to_bytes_le<NumWords, NumLimbs>(y3, y);
 
-    // slope = slope_numerator / slope_denominator
-    uint32_t slope[NumWords];
-    fp_op::populate_div_mont<F, NumWords, NumLimbs, NumWitnesses, NumBitsPerLimb, WitnessOffset, UseScratch>(
-      col.slope, slope_numerator, slope_denominator, slope, modulus, mod_minus_two, rr, m0, byte_trace, scratch);
+    int64_t _lhs_stack[UseScratch ? 1 : 2 * NumLimbs - 1];
+    int64_t _q_stack[UseScratch ? 1 : NumWitnesses];
+    int64_t* lhs = UseScratch ? scratch->poly_ab : _lhs_stack;
+    int64_t* quotient = UseScratch ? scratch->quotient : _q_stack;
 
-    // slope_squared = slope * slope
-    uint32_t slope_squared[NumWords];
-    fp_op::populate_mul<F, NumWords, NumLimbs, NumWitnesses, NumBitsPerLimb, WitnessOffset, UseScratch>(
-      col.slope_squared, slope, slope, slope_squared, modulus, false, byte_trace, scratch);
+    clear<NumLimbs>(lhs);
+    add_product<NumLimbs>(lhs, 1, inv, qx);
+    add_product<NumLimbs>(lhs, 1, m, m);
+    add_product<NumLimbs>(lhs, -1, inv, px);
+    add_constant(lhs, -1);
+    populate<F, NumWords, NumLimbs, NumWitnesses>(col.inverse_check, inverse, lhs, modulus, quotient, byte_trace);
 
-    // p_x_plus_q_x = p.x + q.x
-    uint32_t p_x_plus_q_x[NumWords];
-    fp_op::populate_add<F, NumWords, NumLimbs, NumWitnesses, NumBitsPerLimb, WitnessOffset>(
-      col.p_x_plus_q_x, p.x, q.x, p_x_plus_q_x, modulus, false, byte_trace);
+    clear<NumLimbs>(lhs);
+    add_product<NumLimbs>(lhs, 1, l, qx);
+    add_element<NumLimbs>(lhs, 1, py);
+    add_product<NumLimbs>(lhs, 1, m, m);
+    add_product<NumLimbs>(lhs, -1, l, px);
+    add_element<NumLimbs>(lhs, -1, qy);
+    populate<F, NumWords, NumLimbs, NumWitnesses>(col.slope, slope, lhs, modulus, quotient, byte_trace);
 
-    // x3 = slope^2 - (p.x + q.x)
-    uint32_t x3_ins[NumWords];
-    fp_op::populate_sub<F, NumWords, NumLimbs, NumWitnesses, NumBitsPerLimb, WitnessOffset>(
-      col.x3_ins, slope_squared, p_x_plus_q_x, x3_ins, modulus, false, byte_trace);
+    clear<NumLimbs>(lhs);
+    add_product<NumLimbs>(lhs, 1, l, l);
+    add_element<NumLimbs>(lhs, 3, m);
+    add_element<NumLimbs>(lhs, -1, px);
+    add_element<NumLimbs>(lhs, -1, qx);
+    add_element<NumLimbs>(lhs, -1, x);
+    populate<F, NumWords, NumLimbs, NumWitnesses>(col.x3_ins, x3, lhs, modulus, quotient, byte_trace);
+    fp_lt::populate<F, NumLimbs, NumWitnesses>(col.x3_range, x3, modulus, byte_trace);
 
-    // x3_range: verify x3 < modulus
-    fp_lt::populate<F, NumLimbs, NumWitnesses>(col.x3_range, x3_ins, modulus, byte_trace);
-
-    // p_x_minus_x = p.x - x3
-    uint32_t p_x_minus_x[NumWords];
-    fp_op::populate_sub<F, NumWords, NumLimbs, NumWitnesses, NumBitsPerLimb, WitnessOffset>(
-      col.p_x_minus_x, p.x, x3_ins, p_x_minus_x, modulus, false, byte_trace);
-
-    // slope_times_p_x_minus_x = slope * (p.x - x3)
-    uint32_t slope_times_p_x_minus_x[NumWords];
-    fp_op::populate_mul<F, NumWords, NumLimbs, NumWitnesses, NumBitsPerLimb, WitnessOffset, UseScratch>(
-      col.slope_times_p_x_minus_x, slope, p_x_minus_x, slope_times_p_x_minus_x, modulus, false, byte_trace, scratch);
-
-    // y3 = slope * (p.x - x3) - p.y
-    uint32_t y3_ins[NumWords];
-    fp_op::populate_sub<F, NumWords, NumLimbs, NumWitnesses, NumBitsPerLimb, WitnessOffset>(
-      col.y3_ins, slope_times_p_x_minus_x, p.y, y3_ins, modulus, false, byte_trace);
-
-    // y3_range: verify y3 < modulus
-    fp_lt::populate<F, NumLimbs, NumWitnesses>(col.y3_range, y3_ins, modulus, byte_trace);
+    clear<NumLimbs>(lhs);
+    add_product<NumLimbs>(lhs, 1, l, px);
+    add_product<NumLimbs>(lhs, 1, m, m);
+    add_product<NumLimbs>(lhs, -1, l, x);
+    add_element<NumLimbs>(lhs, -1, py);
+    add_element<NumLimbs>(lhs, -1, y);
+    populate<F, NumWords, NumLimbs, NumWitnesses>(col.y3_ins, y3, lhs, modulus, quotient, byte_trace);
+    fp_lt::populate<F, NumLimbs, NumWitnesses>(col.y3_range, y3, modulus, byte_trace);
   }
 
   /// Convert elliptic curve addition event to trace row (u64 version).
@@ -274,11 +281,16 @@ namespace pico_gpu::curve_op {
     }
   }
 
-  /// Populate field operations for Weierstrass curve point doubling.
-  /// Computes: result = 2 * p using the formula:
-  /// slope = (3 * p.x^2 + a) / (2 * p.y)
-  /// x3 = slope^2 - 2 * p.x
-  /// y3 = slope * (p.x - x3) - p.y
+  /// Populate `p.x^2`, a field operation, and the four field equations of Weierstrass curve point
+  /// doubling, as Pico's `WeierstrassDoubleAssignChip::populate_field_ops` lists them, with λ the
+  /// slope and p the modulus:
+  ///
+  /// - 2 * inverse * p.y + p - 1                         (p.y != 0, so λ is unique)
+  /// - 2 * λ * p.y + 4p - 3 * p.x^2 - a                  (λ = (3 p.x^2 + a) / (2 p.y))
+  /// - λ * λ + 3p - 2 * p.x - x3                         (x3 = λ^2 - 2 p.x)
+  /// - λ * p.x + p^2 - λ * x3 - p.y - y3                 (y3 = λ (p.x - x3) - p.y)
+  ///
+  /// each a multiple of p.
   template <
     class F,
     const int NumWords,
@@ -287,7 +299,9 @@ namespace pico_gpu::curve_op {
     const int NumBitsPerLimb,
     const int WitnessOffset,
     bool UseScratch = false>
-  __PICO_HOSTDEV__ void populate_double_field_ops(
+  // Forced inline: when two kernels share this instantiation, nvcc 12.8 emits it as one
+  // function and overlaps the `inverse` and `slope` stack arrays, so the slope comes out wrong.
+  __PICO_HOSTDEV__ __PICO_FORCEINLINE__ void populate_double_field_ops(
     WeierstrassDoubleAssignCols<F, NumWords, NumLimbs, NumWitnesses>& col,
     const AffinePoint<NumWords>& p,
     const uint32_t a[NumWords],
@@ -298,73 +312,79 @@ namespace pico_gpu::curve_op {
     F* byte_trace,
     fp_op::FpScratch<NumLimbs, NumWitnesses>* scratch = nullptr)
   {
-    uint32_t three[NumWords] = {0};
-    three[0] = 3;
-    uint32_t two[NumWords] = {0};
-    two[0] = 2;
+    using namespace field_equation;
 
-    // Calculate slope = (3 * p.x^2 + a) / (2 * p.y).
+    // p.x^2, a field operation of its own: in the slope's equation 3 * p.x^2 would take the
+    // witness past a u16.
     uint32_t p_x_squared[NumWords];
     fp_op::populate_mul<F, NumWords, NumLimbs, NumWitnesses, NumBitsPerLimb, WitnessOffset, UseScratch>(
       col.p_x_squared, p.x, p.x, p_x_squared, modulus, false, byte_trace, scratch);
 
-    uint32_t p_x_squared_times_3[NumWords];
-    fp_op::populate_mul<F, NumWords, NumLimbs, NumWitnesses, NumBitsPerLimb, WitnessOffset, UseScratch>(
-      col.p_x_squared_times_3, p_x_squared, three, p_x_squared_times_3, modulus, false, byte_trace, scratch);
+    // The values.
+    uint32_t denominator[NumWords], numerator[NumWords], t[NumWords];
+    uint32_t inverse[NumWords], slope[NumWords], x3[NumWords], y3[NumWords];
+    mod_add<NumWords>(p.y, p.y, modulus, denominator);
+    mod_inverse<NumWords, NumLimbs>(denominator, modulus, mod_minus_two, rr, m0, inverse);
+    mod_add<NumWords>(p_x_squared, p_x_squared, modulus, t);
+    mod_add<NumWords>(t, p_x_squared, modulus, t);
+    mod_add<NumWords>(t, a, modulus, numerator);
+    fp_op::mod_mul_words<NumWords, NumLimbs>(numerator, inverse, modulus, slope);
+    fp_op::mod_mul_words<NumWords, NumLimbs>(slope, slope, modulus, t);
+    mod_sub<NumWords>(t, p.x, modulus, t);
+    mod_sub<NumWords>(t, p.x, modulus, x3);
+    mod_sub<NumWords>(p.x, x3, modulus, t);
+    fp_op::mod_mul_words<NumWords, NumLimbs>(slope, t, modulus, t);
+    mod_sub<NumWords>(t, p.y, modulus, y3);
 
-    uint32_t slope_numerator[NumWords];
-    fp_op::populate_add<F, NumWords, NumLimbs, NumWitnesses, NumBitsPerLimb, WitnessOffset>(
-      col.slope_numerator, a, p_x_squared_times_3, slope_numerator, modulus, false, byte_trace);
+    // Their limbs.
+    uint8_t px[NumLimbs], py[NumLimbs], sq[NumLimbs], ca[NumLimbs], m[NumLimbs];
+    uint8_t inv[NumLimbs], l[NumLimbs], x[NumLimbs], y[NumLimbs];
+    fp_op::words_to_bytes_le<NumWords, NumLimbs>(p.x, px);
+    fp_op::words_to_bytes_le<NumWords, NumLimbs>(p.y, py);
+    fp_op::words_to_bytes_le<NumWords, NumLimbs>(p_x_squared, sq);
+    fp_op::words_to_bytes_le<NumWords, NumLimbs>(a, ca);
+    fp_op::words_to_bytes_le<NumWords, NumLimbs>(modulus, m);
+    fp_op::words_to_bytes_le<NumWords, NumLimbs>(inverse, inv);
+    fp_op::words_to_bytes_le<NumWords, NumLimbs>(slope, l);
+    fp_op::words_to_bytes_le<NumWords, NumLimbs>(x3, x);
+    fp_op::words_to_bytes_le<NumWords, NumLimbs>(y3, y);
 
-    uint32_t slope_denominator[NumWords];
-    fp_op::populate_mul<F, NumWords, NumLimbs, NumWitnesses, NumBitsPerLimb, WitnessOffset, UseScratch>(
-      col.slope_denominator, two, p.y, slope_denominator, modulus, false, byte_trace, scratch);
+    int64_t _lhs_stack[UseScratch ? 1 : 2 * NumLimbs - 1];
+    int64_t _q_stack[UseScratch ? 1 : NumWitnesses];
+    int64_t* lhs = UseScratch ? scratch->poly_ab : _lhs_stack;
+    int64_t* quotient = UseScratch ? scratch->quotient : _q_stack;
 
-    // inverse_check = 1 / slope_denominator (verifies denominator != 0)
-    // For padding rows (all zeros), denominator is 0 — use 0/0=0.
-    bool denom_is_zero = true;
-    for (int i = 0; i < NumWords; i++) {
-      if (slope_denominator[i] != 0) { denom_is_zero = false; break; }
-    }
-    uint32_t inverse_numerator[NumWords] = {0};
-    if (!denom_is_zero) inverse_numerator[0] = 1;
-    uint32_t inverse_result[NumWords];
-    fp_op::populate_div_mont<F, NumWords, NumLimbs, NumWitnesses, NumBitsPerLimb, WitnessOffset, UseScratch>(
-      col.inverse_check, inverse_numerator, slope_denominator, inverse_result, modulus, mod_minus_two, rr, m0, byte_trace, scratch);
+    clear<NumLimbs>(lhs);
+    add_product<NumLimbs>(lhs, 2, inv, py);
+    add_element<NumLimbs>(lhs, 1, m);
+    add_constant(lhs, -1);
+    populate<F, NumWords, NumLimbs, NumWitnesses>(col.inverse_check, inverse, lhs, modulus, quotient, byte_trace);
 
-    uint32_t slope[NumWords];
-    fp_op::populate_div_mont<F, NumWords, NumLimbs, NumWitnesses, NumBitsPerLimb, WitnessOffset, UseScratch>(
-      col.slope, slope_numerator, slope_denominator, slope, modulus, mod_minus_two, rr, m0, byte_trace, scratch);
+    clear<NumLimbs>(lhs);
+    add_product<NumLimbs>(lhs, 2, l, py);
+    add_element<NumLimbs>(lhs, 4, m);
+    add_element<NumLimbs>(lhs, -3, sq);
+    add_element<NumLimbs>(lhs, -1, ca);
+    populate<F, NumWords, NumLimbs, NumWitnesses>(col.slope, slope, lhs, modulus, quotient, byte_trace);
 
-    // Calculate x3 = slope^2 - 2 * p.x.
-    uint32_t slope_squared[NumWords];
-    fp_op::populate_mul<F, NumWords, NumLimbs, NumWitnesses, NumBitsPerLimb, WitnessOffset, UseScratch>(
-      col.slope_squared, slope, slope, slope_squared, modulus, false, byte_trace, scratch);
+    clear<NumLimbs>(lhs);
+    add_product<NumLimbs>(lhs, 1, l, l);
+    add_element<NumLimbs>(lhs, 3, m);
+    add_element<NumLimbs>(lhs, -2, px);
+    add_element<NumLimbs>(lhs, -1, x);
+    populate<F, NumWords, NumLimbs, NumWitnesses>(col.x3_ins, x3, lhs, modulus, quotient, byte_trace);
 
-    uint32_t p_x_plus_p_x[NumWords];
-    fp_op::populate_add<F, NumWords, NumLimbs, NumWitnesses, NumBitsPerLimb, WitnessOffset>(
-      col.p_x_plus_p_x, p.x, p.x, p_x_plus_p_x, modulus, false, byte_trace);
-
-    uint32_t x[NumWords];
-    fp_op::populate_sub<F, NumWords, NumLimbs, NumWitnesses, NumBitsPerLimb, WitnessOffset>(
-      col.x3_ins, slope_squared, p_x_plus_p_x, x, modulus, false, byte_trace);
-
-    // Calculate y3 = slope * (p.x - x3) - p.y.
-    uint32_t p_x_minus_x[NumWords];
-    fp_op::populate_sub<F, NumWords, NumLimbs, NumWitnesses, NumBitsPerLimb, WitnessOffset>(
-      col.p_x_minus_x, p.x, x, p_x_minus_x, modulus, false, byte_trace);
-
-    uint32_t slope_times_p_x_minus_x[NumWords];
-    fp_op::populate_mul<F, NumWords, NumLimbs, NumWitnesses, NumBitsPerLimb, WitnessOffset, UseScratch>(
-      col.slope_times_p_x_minus_x, slope, p_x_minus_x, slope_times_p_x_minus_x, modulus, false, byte_trace, scratch);
-
-    uint32_t y[NumWords];
-    fp_op::populate_sub<F, NumWords, NumLimbs, NumWitnesses, NumBitsPerLimb, WitnessOffset>(
-      col.y3_ins, slope_times_p_x_minus_x, p.y, y, modulus, false, byte_trace);
+    clear<NumLimbs>(lhs);
+    add_product<NumLimbs>(lhs, 1, l, px);
+    add_product<NumLimbs>(lhs, 1, m, m);
+    add_product<NumLimbs>(lhs, -1, l, x);
+    add_element<NumLimbs>(lhs, -1, py);
+    add_element<NumLimbs>(lhs, -1, y);
+    populate<F, NumWords, NumLimbs, NumWitnesses>(col.y3_ins, y3, lhs, modulus, quotient, byte_trace);
 
     // Range check x3 and y3 against the field modulus.
-    fp_lt::populate<F, NumLimbs, NumWitnesses>(col.x3_range, x, modulus, byte_trace);
-    fp_lt::populate<F, NumLimbs, NumWitnesses>(col.y3_range, y, modulus, byte_trace);
+    fp_lt::populate<F, NumLimbs, NumWitnesses>(col.x3_range, x3, modulus, byte_trace);
+    fp_lt::populate<F, NumLimbs, NumWitnesses>(col.y3_range, y3, modulus, byte_trace);
   }
 
   /// Convert Weierstrass doubling event to trace row (u64 branch).

@@ -5,6 +5,7 @@
 
 #include "tracegen/common/types.cuh"
 #include "tracegen/precompiles/fp_op.cuh"
+#include "tracegen/precompiles/field_equation.cuh"
 #include "tracegen/riscv/memory_read_write.cuh"
 #include <sys/types.h>
 
@@ -120,8 +121,14 @@ namespace pico_gpu::fp2_op {
     }
   }
 
-  /// Populate field operations for Fp2 multiplication (u64 version).
-  /// Fp2 multiplication: (a0 + a1*i) * (b0 + b1*i) = (a0*b0 - a1*b1) + (a0*b1 + a1*b0)*i
+  /// Populate the two field equations of Fp2 multiplication, as Pico's
+  /// `Fp2MulChip::populate_field_ops` gives them, (a0 + a1 u)(b0 + b1 u) = c0 + c1 u with u^2 = -1
+  /// and p the modulus:
+  ///
+  /// - a0 * b0 + p^2 - a1 * b1 - c0
+  /// - a0 * b1 + a1 * b0 + p - c1
+  ///
+  /// each a multiple of p.
   template <
     class F,
     const int NumCurveDwords,
@@ -142,38 +149,48 @@ namespace pico_gpu::fp2_op {
     F* byte_trace,
     fp_op::FpScratch<NumLimbs, NumWitnesses>* scratch = nullptr)
   {
-    uint32_t a0_mul_b0[NumWords];
-    fp_op::populate_with_modulus<F, NumWords, NumLimbs, NumWitnesses, NumBitsPerLimb, WitnessOffset, UseScratch>(
-      cols.a0_mul_b0, p_x, q_x, a0_mul_b0, modulus, mod_minus_two, FieldOperation::Mul, false, byte_trace, scratch);
+    using namespace field_equation;
+    (void)mod_minus_two;
 
-    uint32_t a1_mul_b1[NumWords];
-    fp_op::populate_with_modulus<F, NumWords, NumLimbs, NumWitnesses, NumBitsPerLimb, WitnessOffset, UseScratch>(
-      cols.a1_mul_b1, p_y, q_y, a1_mul_b1, modulus, mod_minus_two, FieldOperation::Mul, false, byte_trace, scratch);
+    uint32_t t[NumWords], c0[NumWords], c1[NumWords];
+    fp_op::mod_mul_words<NumWords, NumLimbs>(p_x, q_x, modulus, c0);
+    fp_op::mod_mul_words<NumWords, NumLimbs>(p_y, q_y, modulus, t);
+    mod_sub<NumWords>(c0, t, modulus, c0);
+    fp_op::mod_mul_words<NumWords, NumLimbs>(p_x, q_y, modulus, c1);
+    fp_op::mod_mul_words<NumWords, NumLimbs>(p_y, q_x, modulus, t);
+    mod_add<NumWords>(c1, t, modulus, c1);
 
-    uint32_t a0_mul_b1[NumWords];
-    fp_op::populate_with_modulus<F, NumWords, NumLimbs, NumWitnesses, NumBitsPerLimb, WitnessOffset, UseScratch>(
-      cols.a0_mul_b1, p_x, q_y, a0_mul_b1, modulus, mod_minus_two, FieldOperation::Mul, false, byte_trace, scratch);
+    uint8_t a0[NumLimbs], a1[NumLimbs], b0[NumLimbs], b1[NumLimbs], m[NumLimbs], r0[NumLimbs], r1[NumLimbs];
+    fp_op::words_to_bytes_le<NumWords, NumLimbs>(p_x, a0);
+    fp_op::words_to_bytes_le<NumWords, NumLimbs>(p_y, a1);
+    fp_op::words_to_bytes_le<NumWords, NumLimbs>(q_x, b0);
+    fp_op::words_to_bytes_le<NumWords, NumLimbs>(q_y, b1);
+    fp_op::words_to_bytes_le<NumWords, NumLimbs>(modulus, m);
+    fp_op::words_to_bytes_le<NumWords, NumLimbs>(c0, r0);
+    fp_op::words_to_bytes_le<NumWords, NumLimbs>(c1, r1);
 
-    uint32_t a1_mul_b0[NumWords];
-    fp_op::populate_with_modulus<F, NumWords, NumLimbs, NumWitnesses, NumBitsPerLimb, WitnessOffset, UseScratch>(
-      cols.a1_mul_b0, p_y, q_x, a1_mul_b0, modulus, mod_minus_two, FieldOperation::Mul, false, byte_trace, scratch);
+    int64_t _lhs_stack[UseScratch ? 1 : 2 * NumLimbs - 1];
+    int64_t _q_stack[UseScratch ? 1 : NumWitnesses];
+    int64_t* lhs = UseScratch ? scratch->poly_ab : _lhs_stack;
+    int64_t* quotient = UseScratch ? scratch->quotient : _q_stack;
 
-    uint32_t result_c0[NumWords];
-    fp_op::populate_with_modulus<F, NumWords, NumLimbs, NumWitnesses, NumBitsPerLimb, WitnessOffset, UseScratch>(
-      cols.c0, a0_mul_b0, a1_mul_b1, result_c0, modulus, mod_minus_two, FieldOperation::Sub, false, byte_trace, scratch);
+    clear<NumLimbs>(lhs);
+    add_product<NumLimbs>(lhs, 1, a0, b0);
+    add_product<NumLimbs>(lhs, 1, m, m);
+    add_product<NumLimbs>(lhs, -1, a1, b1);
+    add_element<NumLimbs>(lhs, -1, r0);
+    populate<F, NumWords, NumLimbs, NumWitnesses>(cols.c0, c0, lhs, modulus, quotient, byte_trace);
 
-    uint32_t result_c1[NumWords];
-    fp_op::populate_with_modulus<F, NumWords, NumLimbs, NumWitnesses, NumBitsPerLimb, WitnessOffset, UseScratch>(
-      cols.c1, a0_mul_b1, a1_mul_b0, result_c1, modulus, mod_minus_two, FieldOperation::Add, false, byte_trace, scratch);
+    clear<NumLimbs>(lhs);
+    add_product<NumLimbs>(lhs, 1, a0, b1);
+    add_product<NumLimbs>(lhs, 1, a1, b0);
+    add_element<NumLimbs>(lhs, 1, m);
+    add_element<NumLimbs>(lhs, -1, r1);
+    populate<F, NumWords, NumLimbs, NumWitnesses>(cols.c1, c1, lhs, modulus, quotient, byte_trace);
 
     // Populate FieldLtCols: verify result < modulus for both components.
-    uint8_t c0_result_bytes[NumLimbs], c1_result_bytes[NumLimbs], modulus_bytes[NumLimbs];
-    fp_op::words_to_bytes_le<NumWords, NumLimbs>(result_c0, c0_result_bytes);
-    fp_op::words_to_bytes_le<NumWords, NumLimbs>(result_c1, c1_result_bytes);
-    fp_op::words_to_bytes_le<NumWords, NumLimbs>(modulus, modulus_bytes);
-
-    fp_op::populate_field_lt<F, NumLimbs>(cols.c0_range, c0_result_bytes, modulus_bytes, byte_trace);
-    fp_op::populate_field_lt<F, NumLimbs>(cols.c1_range, c1_result_bytes, modulus_bytes, byte_trace);
+    fp_op::populate_field_lt<F, NumLimbs>(cols.c0_range, r0, m, byte_trace);
+    fp_op::populate_field_lt<F, NumLimbs>(cols.c1_range, r1, m, byte_trace);
   }
 
   /// Convert Fp2 multiplication event to trace row (u64 version).
